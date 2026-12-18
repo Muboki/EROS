@@ -49,7 +49,7 @@ class Display:
 
     def travel_table(self, travel, incidents, fleet, borders=False):
         '''
-        minutes from each unit (columns) to each call (rows); "-" means it can't get there
+        minutes from each unit (columns) to each incident (rows); "-" means it can't get there
         '''
         headers = ["ID", "Site", "Need",
                    *(f"{unit}\n{kind}\n{self.name(start)}" for unit, (kind, start) in fleet.items())]
@@ -59,3 +59,40 @@ class Display:
             rows.append([case["id"], self.name(case["site"]), case["need"] or "-",
                          *("-" if m is None else m for m in minutes)])
         self.table(headers, rows, borders)
+
+    def queue(self, order, borders=False):
+        '''
+        incidents in the order they will be served; "-" means the report didn't say
+        '''
+        rows = []
+        for rank, (case, level, note) in enumerate(order, start=1):
+            rows.append([rank, case["id"], self.name(case["site"]), case["need"] or "-",
+                         case["severity"] or "-", level, note or "-"])
+        self.table(["Rank", "ID", "Site", "Need", "Reported", "Priority", "Note"], rows, borders)
+
+    def compare_plans(self, greedy, best, borders=False):
+        '''
+        the greedy and exact plans side by side, one row per job, with greedy's reason
+        '''
+        def sent(row):
+            return "-" if row["unit"] is None else f"{row['unit']} at minute {row['arrives']}"
+
+        rows = []
+        for greedy_row, best_row in zip(greedy, best):
+            case = greedy_row["case"]
+            changed = "" if greedy_row["unit"] == best_row["unit"] else " *"
+            rows.append([case["id"], self.name(case["site"]), greedy_row["level"],
+                         sent(greedy_row), sent(best_row) + changed, greedy_row["reason"]])
+        self.table(["Incident", "Site", "Priority", "Greedy sends", "Exact sends", "Why (greedy)"],
+                   rows, borders)
+
+    def summaries(self, named_summaries, borders=False):
+        '''
+        one row per plan: total weighted wait, critical incidents on time, longest wait
+        '''
+        rows = []
+        for name, summary in named_summaries.items():
+            rows.append([name, summary["total"], summary["critical on time"],
+                         summary["longest wait"], summary["not served"]])
+        self.table(["Plan", "Weighted wait", "Critical on time", "Longest wait", "Not served"],
+                   rows, borders)
