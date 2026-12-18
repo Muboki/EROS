@@ -28,7 +28,9 @@ class Display:
             print(rule)
 
     def incidents(self, incidents, borders=False):
-        ''' marks a field the report left out '''
+        '''
+        marks a field the report left out 
+        '''
         self.table(["ID", "Site", "Severity", "Need", "Minute", "Units"],
                    [[case["id"], self.name(case["site"]), case["severity"] or "-",
                      case["need"] or "-", case["arrival"], case["units_needed"]]
@@ -38,3 +40,12 @@ class Display:
         self.table(["Unit", "Type", "Location"],
                    [[unit, kind, self.name(start)] for unit, (kind, start) in fleet.items()],
                    borders)
+
+    def travel_table(self, travel, borders=False):
+        ''' 
+        minutes from each unit to each incident; "-" means it can't get there
+        '''
+        incident_ids = list(next(iter(travel.values())))
+        self.table(["Unit", *incident_ids],
+                   [[unit, *("-" if minutes is None else minutes for minutes in row.values())]
+                    for unit, row in travel.items()], borders)
