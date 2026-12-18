@@ -1,26 +1,6 @@
 from heapq import heappop, heappush
 
 
-def travel_times_from(graph, start):
-    """Dijkstra from one place to every place it can reach.
-
-    Time complexity O((V + E) log V) for V places and E road segments; space O(V).
-    Places that can't be reached are left out of the result.
-    """
-    best = {start: 0}
-    pending = [(0, start)]
-    while pending:
-        elapsed, node = heappop(pending)
-        if elapsed > best[node]:
-            continue  #This means a quicker way here was already found
-        for neighbour, minutes in graph[node]:
-            arrival = elapsed + minutes
-            if arrival < best.get(neighbour, float("inf")):
-                best[neighbour] = arrival
-                heappush(pending, (arrival, neighbour))
-    return best
-
-
 class PrioritizationAndAllocation:
     """
     The incidents and units for one dispatch round.
@@ -56,13 +36,33 @@ class PrioritizationAndAllocation:
             if kind not in self.SERVES or start not in self.places:
                 raise ValueError(f"{unit}: unknown type or location")
 
+    @staticmethod
+    def travel_times_from(graph, start):
+        """Dijkstra from one place to every place it can reach.
+
+        Time complexity O((V + E) log V) for V places and E road segments; space O(V).
+        Places that can't be reached are left out of the result.
+        """
+        best = {start: 0}
+        pending = [(0, start)]
+        while pending:
+            elapsed, node = heappop(pending)
+            if elapsed > best[node]:
+                continue  #This means a quicker way here was already found
+            for neighbour, minutes in graph[node]:
+                arrival = elapsed + minutes
+                if arrival < best.get(neighbour, float("inf")):
+                    best[neighbour] = arrival
+                    heappush(pending, (arrival, neighbour))
+        return best
+
     ''' 
     - one search per starting place (unit bases and hospitals), so time is
     - time O(L (V + E) log V) for L starting places. The table itself is O(U × I)
     '''
     def build_travel_table(self, graph):
         starts = {start for _, start in self.fleet.values()} | set(self.hospitals)
-        self.distances = {start: travel_times_from(graph, start) for start in starts}
+        self.distances = {start: self.travel_times_from(graph, start) for start in starts}
         #none means an incident has no site or no open road reaches it.
         self.travel = {unit: {case["id"]: self.distances[start].get(case["site"])
                               for case in self.incidents}
