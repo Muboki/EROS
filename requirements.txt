@@ -1,9 +1,13 @@
 # EROS runs on Python 3.10 or later.
-# The algorithms use only the standard library (collections, heapq, math, io).
+# The algorithms in src/ use only the standard library
+# (collections, concurrent.futures, heapq, itertools, math, random, statistics, time).
 # Install with: pip install -r requirements.txt
 
-# Map drawing in Section 1
+# Maps and charts in src/routing, src/allocation and src/delivery
 matplotlib>=3.7
 
-# Running EROS.ipynb in Jupyter, VS Code or Colab (also provides IPython.display)
+# The chart classes show their images with IPython.display
+ipython>=8.0
+
+# Running EROS.ipynb in Jupyter, VS Code or Colab
 ipykernel>=6.0
