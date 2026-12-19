@@ -24,6 +24,13 @@ class Display:
     def name(self, node):
         return self.places[node][0] if node else "-"
 
+    @staticmethod
+    def how_long(seconds):
+        for name, size in [("years", 365 * 24 * 3600), ("days", 24 * 3600), ("hours", 3600), ("minutes", 60)]:
+            if seconds >= size:
+                return f"{seconds / size:,.1f} {name}"
+        return f"{seconds:.3f} seconds"
+
     def table(self, headers, rows, borders=False):  # O(rows × columns)
         # a header can span several lines, separated by "\n"
         header_lines = [str(text).split("\n") for text in headers]
