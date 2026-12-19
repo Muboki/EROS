@@ -159,11 +159,13 @@ class PrioritizationAndAllocation:
                 return True
         return False
 
-    def build_queue(self, minute):
+    def build_queue(self, minute, first_come=False):
         """
         put the waiting incidents in a priority queue (a heap), most urgent on top.
         incidents with no location are held, and incidents no matching unit can reach are
         put under review. Building the heap is O(I); each pop is O(log I).
+        first_come=True ignores severity and serves incidents in the order they were reported,
+        the first-come, first-served rule we compare against in 2.7.
         """
         if self.travel is None:
             raise ValueError("build the travel table before the queue")
@@ -183,7 +185,7 @@ class PrioritizationAndAllocation:
             else:
                 #the heap gives the smallest entry first, so the weight is made negative
                 #to put the most urgent incident on top. Ties go to the earlier report, then the lower ID.
-                weight = self.SEVERITY_WEIGHT[self.priority(case, minute)]
+                weight = 0 if first_come else self.SEVERITY_WEIGHT[self.priority(case, minute)]
                 self.queue.append((-weight, case["arrival"], case["id"]))
 
         heapify(self.queue)
@@ -198,7 +200,7 @@ class PrioritizationAndAllocation:
         heap = list(self.queue)
         order = []
         while heap:
-            _, _, case_id = heappop(heap)
+            neg_weight, arrival, case_id = heappop(heap)
             case = self.by_id[case_id]
             level = self.priority(case, self.queue_minute)
 
@@ -209,6 +211,9 @@ class PrioritizationAndAllocation:
                 notes.append(f"no need given, treated as {self.DEFAULT_NEED}")
             if level != (case["severity"] or self.DEFAULT_SEVERITY):
                 notes.append("moved up after waiting")
+            #a tie: the next incident has the same priority and was reported in the same minute.
+            if heap and heap[0][0] == neg_weight and heap[0][1] == arrival:
+                notes.append(f"same priority and minute as {heap[0][2]}, lower ID goes first")
 
             order.append((case, level, "; ".join(notes)))
         return order
@@ -292,6 +297,20 @@ class PrioritizationAndAllocation:
         options.sort()
         return options
 
+    def soonest_reason(self, options):
+        """
+        why the first option is picked: it is the only one, it gets there soonest,
+        or it ties on time and has the lower ID.
+        """
+        arrives, unit_id = options[0][0], options[0][1]
+        if len(options) == 1:
+            return f"{unit_id} is the only matching unit that can go"
+        next_arrives, next_unit = options[1][0], options[1][1]
+        if next_arrives == arrives:
+            #a tie: both get there at the same minute, so the lower ID is sent.
+            return f"{unit_id} and {next_unit} both get there at minute {arrives}, {unit_id} has the lower ID"
+        return f"{unit_id} gets there soonest (next best {next_unit} at minute {next_arrives})"
+
     def greedy_plan(self):
         """
         go down the queue and give each job to the matching unit that can get there
@@ -308,13 +327,11 @@ class PrioritizationAndAllocation:
                 continue
 
             arrives, unit_id, free_at, location = options[0]
+            leaves = state[unit_id][0]
             state[unit_id] = (free_at, location)
-
-            reason = f"{unit_id} gets there soonest"
-            if len(options) > 1:
-                reason += f" (next best {options[1][1]} at minute {options[1][0]})"
             plan.append({"case": case, "level": level, "unit": unit_id, "arrives": arrives,
-                         "reason": reason})
+                         "leaves": leaves, "free_at": free_at, "free_where": location,
+                         "reason": self.soonest_reason(options)})
         return plan
 
     def earliest_possible_arrival(self, case):
@@ -334,7 +351,7 @@ class PrioritizationAndAllocation:
         drives = [from_site[place] for place in starts if place in from_site]
         return self.queue_minute + min(drives, default=0)
 
-    def best_plan(self):
+    def best_plan(self, fixed=None, explain=True):
         """
         branch-and-bound: try every way of giving the jobs (in queue order) to matching
         units and keep the plan with the lowest total of severity weight × response time.
@@ -344,7 +361,13 @@ class PrioritizationAndAllocation:
         so the worst case is O(U^J × c) when nothing is cut. Best case Ω(J × U), when the
         first plan tried is the best and every other branch is cut straight away.
         Space O(J × U): one branch at a time, each level keeping its list of options.
+
+        each choice gets a reason. when the plan doesn't send the soonest unit, the search is
+        run again with the soonest unit fixed for that job, to show how much worse that would be.
+        fixed maps a job number to the unit that must take it.
+        explain=False skips the reasons, e.g. when timing the search.
         """
+        fixed = fixed or {}
         jobs = self.jobs()
 
         #the least each remaining incident could still add, counted at its first job only.
@@ -388,14 +411,21 @@ class PrioritizationAndAllocation:
                 return
 
             for arrives, unit_id, free_at, location in options:
+                if index in fixed and unit_id != fixed[index]:
+                    continue  #another unit has been fixed for this job
                 old_state = state[unit_id]
                 old_response = response.get(case["id"], case["arrival"])
                 new_response = max(old_response, arrives)
 
                 state[unit_id] = (free_at, location)
                 response[case["id"]] = new_response
+                if unit_id == options[0][1]:
+                    reason = self.soonest_reason(options)
+                else:
+                    reason = None  #filled in below, once the best plan is known
                 plan.append({"case": case, "level": level, "unit": unit_id, "arrives": arrives,
-                             "reason": "part of the lowest-cost plan"})
+                             "leaves": old_state[0], "free_at": free_at, "free_where": location,
+                             "soonest": options[0][:2], "reason": reason})
 
                 search(index + 1, cost + weight * (new_response - old_response))
 
@@ -407,30 +437,74 @@ class PrioritizationAndAllocation:
                     response[case["id"]] = old_response
 
         search(0, 0)
+        if fixed or not explain or best["plan"] is None:
+            return best["plan"]
+
+        #explain each choice that wasn't the soonest unit: what would sending the soonest cost?
+        nodes = self.nodes_explored
+        total = self.plan_summary(best["plan"])["total"]
+        for index, row in enumerate(best["plan"]):
+            if row["unit"] is not None and row["reason"] is None:
+                soonest_arrives, soonest_unit = row["soonest"]
+                other = self.best_plan(fixed={index: soonest_unit})
+                extra = self.plan_summary(other)["total"] - total
+                row["reason"] = (f"{soonest_unit} would get there sooner (minute {soonest_arrives}), "
+                                 f"but sending {row['unit']} cuts the weighted wait by {extra}")
+        self.nodes_explored = nodes  #count only the main search
         return best["plan"]
+
+    def double_assignments(self, plan):
+        """
+        mistakes in a plan: a unit sent off before it is free from its last job, or sent to
+        the same incident twice. an empty list means every unit does one job at a time. Time O(J).
+        """
+        problems = []
+        busy_until = {}  #unit: minute it is free again after its last job so far
+        sent = set()     #(unit, incident) pairs already in the plan
+        for row in plan:
+            unit_id, case_id = row["unit"], row["case"]["id"]
+            if unit_id is None:
+                continue
+            if (unit_id, case_id) in sent:
+                problems.append(f"{unit_id} is sent to {case_id} twice")
+            if unit_id in busy_until and row["leaves"] < busy_until[unit_id]:
+                problems.append(f"{unit_id} sets off for {case_id} at minute {row['leaves']}, "
+                                f"but is busy until minute {busy_until[unit_id]}")
+            sent.add((unit_id, case_id))
+            busy_until[unit_id] = row["free_at"]
+        return problems
+
+    def waits(self, plan):
+        """
+        minutes each served incident waits, from its report to its last unit arriving. Time O(J).
+        """
+        reached = {}  #incident ID: minute its last unit arrives
+        for row in plan:
+            if row["unit"] is not None:
+                case_id = row["case"]["id"]
+                reached[case_id] = max(reached.get(case_id, 0), row["arrives"])
+
+        waits = {}
+        for case_id, minute in reached.items():
+            waits[case_id] = minute - self.by_id[case_id]["arrival"]
+        return waits
 
     def plan_summary(self, plan):
         """
         how good a plan is: the total severity-weighted response time, critical incidents
         reached within the target, and the longest any incident waits. Time O(J).
         """
-        reached = {}  #incident ID: minute its last unit arrives
         unserved = set()
         for row in plan:
-            case_id = row["case"]["id"]
             if row["unit"] is None:
-                unserved.add(case_id)
-            else:
-                reached[case_id] = max(reached.get(case_id, 0), row["arrives"])
+                unserved.add(row["case"]["id"])
 
         total = 0
         longest = 0
         critical = 0
         critical_on_time = 0
-        for case_id, minute in reached.items():
-            case = self.by_id[case_id]
-            level = self.priority(case, self.queue_minute)
-            wait = minute - case["arrival"]
+        for case_id, wait in self.waits(plan).items():
+            level = self.priority(self.by_id[case_id], self.queue_minute)
             total += self.SEVERITY_WEIGHT[level] * wait
             longest = max(longest, wait)
             if level == "critical":
