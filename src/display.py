@@ -67,8 +67,8 @@ class Display:
         rows = []
         for rank, (case, level, note) in enumerate(order, start=1):
             rows.append([rank, case["id"], self.name(case["site"]), case["need"] or "-",
-                         case["severity"] or "-", level, note or "-"])
-        self.table(["Rank", "ID", "Site", "Need", "Reported", "Priority", "Note"], rows, borders)
+                         case["arrival"], case["severity"] or "-", level, note or "-"])
+        self.table(["Rank", "ID", "Site", "Need", "Minute", "Reported", "Priority", "Note"], rows, borders)
 
     def compare_plans(self, greedy, best, borders=False):
         '''
@@ -96,3 +96,27 @@ class Display:
                          summary["longest wait"], summary["not served"]])
         self.table(["Plan", "Weighted wait", "Critical on time", "Longest wait", "Not served"],
                    rows, borders)
+
+    def exact_reasons(self, greedy, best, borders=False):
+        '''
+        why the exact plan sends a different unit from greedy, one row per change
+        '''
+        rows = []
+        for greedy_row, best_row in zip(greedy, best):
+            if greedy_row["unit"] != best_row["unit"]:
+                case = best_row["case"]
+                rows.append([case["id"], self.name(case["site"]), best_row["unit"], best_row["reason"]])
+        self.table(["Incident", "Site", "Exact sends", "Why (exact)"], rows, borders)
+
+    def unit_timeline(self, plan, borders=False):
+        '''
+        each unit's jobs in order: when it sets off, arrives, and when and where it is free again
+        '''
+        rows = []
+        for unit_id in sorted({row["unit"] for row in plan if row["unit"]}):
+            for row in plan:
+                if row["unit"] == unit_id:
+                    case = row["case"]
+                    rows.append([unit_id, case["id"], self.name(case["site"]), row["leaves"],
+                                 row["arrives"], f"{row['free_at']} at {self.name(row['free_where'])}"])
+        self.table(["Unit", "Incident", "Site", "Sets off", "Arrives", "Free again"], rows, borders)
